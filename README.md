@@ -2,7 +2,9 @@
 
 > **适用设备**：Windows 10 / 11（64 位）电脑；macOS 电脑（Apple 芯片和 Intel 芯片都支持）
 > **适用软件**：Clash Verge Rev（mihomo 内核）
-> **使用方式**：Claude Code skill（推荐，可自动检测和验证）；不装 Claude Code 也可以手动配置
+> **使用方式**：交给 AI Agent（AI 助手）自动配置并检测，推荐；也可以完全手动配置
+
+「Claude 专用版」指的是这套规则专门针对 **Claude 服务的访问**做了优化，不是说只能用 Claude 来配置。Claude Code、Codex、豆包、DeepSeek 等能读文件、能执行命令的 AI Agent 都可以用。
 
 ## 简介
 
@@ -32,7 +34,7 @@
 
 1. **一个可用的节点**：机场订阅链接，或者你自己的节点信息。
 2. **Clash Verge Rev**：到官方发布页 [github.com/clash-verge-rev/clash-verge-rev/releases](https://github.com/clash-verge-rev/clash-verge-rev/releases) 下载最新正式版。
-3. **Claude Code**（推荐）：装了以后由 Claude 带你一步步配置并自动检测；不装也可以，按下文「手动配置」操作。
+3. **一个 AI Agent**（推荐）：能读取本地文件、执行终端命令的 AI 助手都可以，例如 Claude Code、Codex 等。有了它，它会带你一步步配置并自动检测。没有也可以，按下文「手动配置」操作。
 
 ---
 
@@ -57,13 +59,17 @@ git clone https://github.com/stcd99783-cyber/new-pc-clash-setup-claude.git "$env
 
 看到 `done` 之类的字样，就是下载完成了。
 
-### 第四步：让 Claude 帮你配置
+> 这里默认放在 Claude Code 的 skill 目录，方便它自动识别。用其他 AI Agent 的话，可以换成任何你喜欢的位置，记住路径就行。
 
-打开 Claude Code，对它说：
+### 第四步：让 AI Agent 帮你配置
 
-> 帮我在这台新电脑上配 Clash
+打开你常用的 AI Agent，对它说（路径换成你实际下载的位置）：
 
-Claude 会按顺序带你完成这些事：导入节点、安装规则脚本、打开必要的开关，最后实测你的出口 IP 和每条规则是否正确。中间需要你动手的地方（比如粘贴脚本、输入管理员密码），它都会告诉你具体点哪里。
+> 请阅读 `C:\Users\你的用户名\.claude\skills\new-pc-clash-setup-claude\SKILL.md`，按里面的步骤帮我在这台电脑上配置 Clash。
+
+如果用的是 Claude Code，因为项目已经放在它的 skill 目录里，直接说「帮我在这台新电脑上配 Clash」就行。
+
+AI Agent 会按顺序带你完成这些事：导入节点、安装规则脚本、打开必要的开关，最后实测你的出口 IP 和每条规则是否正确。中间需要你动手的地方（比如粘贴脚本、输入管理员密码），它会告诉你具体点哪里。
 
 ---
 
@@ -95,19 +101,23 @@ git --version
 git clone https://github.com/stcd99783-cyber/new-pc-clash-setup-claude.git ~/.claude/skills/new-pc-clash-setup-claude
 ```
 
-### 第四步：让 Claude 帮你配置
+> 和 Windows 一样，用其他 AI Agent 的话，可以换成任何位置。
 
-打开 Claude Code，对它说：
+### 第四步：让 AI Agent 帮你配置
 
-> 帮我在这台 Mac 上配 Clash
+打开你常用的 AI Agent，对它说：
+
+> 请阅读 `~/.claude/skills/new-pc-clash-setup-claude/SKILL.md`，按里面的步骤帮我在这台 Mac 上配置 Clash。
+
+用 Claude Code 的话，直接说「帮我在这台 Mac 上配 Clash」即可。
 
 后续流程和 Windows 一样。Mac 上打开「虚拟网卡模式（TUN）」时会要求输入开机密码，这一步需要你自己输入。
 
 ---
 
-## 不用 Claude Code，手动配置
+## 不用 AI Agent，手动配置
 
-适合没有安装 Claude Code 的情况，Windows 和 Mac 步骤相同：
+Windows 和 Mac 步骤相同：
 
 1. **导入节点**：在 Clash Verge 的「订阅」页导入订阅链接，或者新建一份本地配置、粘贴自己的节点，然后点击选中它。
 2. **安装规则脚本**：用记事本（Mac 用「文本编辑」）打开本项目里的 `assets/clash-verge-global-script.js`，全选并复制；然后在「订阅」页打开「**全局扩展脚本**」，全选、粘贴、保存，最后再点一下当前配置。
@@ -132,7 +142,7 @@ git clone https://github.com/stcd99783-cyber/new-pc-clash-setup-claude.git ~/.cl
 
 **最简单的方法**：用浏览器打开 [claude.ai/cdn-cgi/trace](https://claude.ai/cdn-cgi/trace)，找到 `loc=` 这一行。后面**不是 `CN`**，说明访问 Claude 走的是海外出口。
 
-**完整检测**（会逐项核对规则，并实测出口和路由）：
+**完整检测**（会逐项核对规则，并实测出口和路由；路径按你的实际下载位置修改）：
 
 Windows（PowerShell）：
 
@@ -146,7 +156,7 @@ Mac（终端）：
 perl ~/.claude/skills/new-pc-clash-setup-claude/scripts/mac/clash-check.pl --verify
 ```
 
-结果中每一项以 `√` 开头、最后一行是 `##VERIFY|ok`，就说明配置和标准完全一致。出现 `×` 或 `##CLASHLEAK` 的话，可以把结果发给 Claude，它会告诉你问题出在哪、怎么修。
+结果中每一项以 `√` 开头、最后一行是 `##VERIFY|ok`，就说明配置和标准完全一致。出现 `×` 或 `##CLASHLEAK` 的话，可以把结果发给你的 AI Agent，让它对照 `SKILL.md` 里的「检测出问题怎么修」帮你排查。
 
 ---
 
@@ -164,11 +174,14 @@ perl ~/.claude/skills/new-pc-clash-setup-claude/scripts/mac/clash-check.pl --ver
 **国内网站打开慢或打不开？**
 先确认选中的节点可用。规则里的国内名单需要通过节点下载，第一次配置可能要等一两分钟；也可以在「规则」页手动更新。
 
+**一定要用 Claude Code 吗？**
+不用。`SKILL.md` 是一份普通的 Markdown 操作说明，任何能读文件、执行命令的 AI Agent 都能照着做；不用 AI 也可以手动配置。放在 `~/.claude/skills/` 目录只是为了让 Claude Code 能自动识别。
+
 ---
 
 ## 更新
 
-本项目更新后，在下载目录里执行 `git pull` 就能获取最新版本：
+本项目更新后，在下载目录里执行 `git pull` 就能获取最新版本（路径按实际位置修改）：
 
 Windows（PowerShell）：
 
@@ -190,7 +203,7 @@ git -C ~/.claude/skills/new-pc-clash-setup-claude pull
 
 ```
 new-pc-clash-setup-claude/
-├── SKILL.md                          Claude Code 读取的操作说明
+├── SKILL.md                          给 AI Agent 看的操作说明
 ├── README.md                         本说明
 ├── 新电脑配置说明.md                  手动配置的详细步骤
 ├── assets/
@@ -206,4 +219,4 @@ new-pc-clash-setup-claude/
 
 - 本项目不包含任何节点、订阅链接、密码或个人信息。
 - 检测脚本只读取配置，不会修改 Clash 的任何设置；加上 `-Verify` / `--verify` 时会访问几个公开网站来测试路由。
-- 规则脚本只在 Clash Verge Rev 内部运行，不会联网上传任何数据。
+- 规则脚本只在 Clash Verge Rev 内部运行，不会上传任何数据。
