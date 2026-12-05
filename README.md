@@ -33,7 +33,7 @@
 不管用哪种系统，都需要先准备好：
 
 1. **一个可用的节点**：机场订阅链接，或者你自己的节点信息。
-2. **Clash Verge Rev**：到官方发布页 [github.com/clash-verge-rev/clash-verge-rev/releases](https://github.com/clash-verge-rev/clash-verge-rev/releases) 下载最新正式版。
+2. **Clash Verge Rev**：到官方发布页 [github.com/clash-verge-rev/clash-verge-rev/releases](https://github.com/clash-verge-rev/clash-verge-rev/releases) 下载最新正式版。注意必须是 **Clash Verge Rev**，不是已停止维护的旧版 Clash Verge，也不是 Clash for Windows。
 3. **一个 AI Agent**（推荐）：能读取本地文件、执行终端命令的 AI 助手都可以，例如 Claude Code、Codex 等。有了它，它会带你一步步配置并自动检测。没有也可以，按下文「手动配置」操作。
 
 ---
@@ -142,7 +142,10 @@ Windows 和 Mac 步骤相同：
 
 **最简单的方法**：用浏览器打开 [claude.ai/cdn-cgi/trace](https://claude.ai/cdn-cgi/trace)，找到 `loc=` 这一行。后面**不是 `CN`**，说明访问 Claude 走的是海外出口。
 
-**完整检测**（会逐项核对规则，并实测出口和路由；路径按你的实际下载位置修改）：
+**完整检测**会分两部分检查（命令里的路径按你的实际下载位置修改）：
+
+- **客户端软件**：装的是不是 Clash Verge Rev、是不是最新版；内核是不是 mihomo、版本够不够新（最低 v1.18.10）
+- **分流配置**：逐项核对规则、DNS 和各项开关，并实测出口和路由
 
 Windows（PowerShell）：
 
@@ -218,5 +221,5 @@ new-pc-clash-setup-claude/
 ## 安全说明
 
 - 本项目不包含任何节点、订阅链接、密码或个人信息。
-- 检测脚本只读取配置，不会修改 Clash 的任何设置；加上 `-Verify` / `--verify` 时会访问几个公开网站来测试路由。
+- 检测脚本只读取配置，不会修改 Clash 的任何设置。默认会访问 `api.github.com` 查询最新版本号（加 `-Offline` / `--offline` 可跳过）；加上 `-Verify` / `--verify` 时还会访问几个公开网站来测试路由。
 - 规则脚本只在 Clash Verge Rev 内部运行，不会上传任何数据。

@@ -1,5 +1,6 @@
 // 新电脑clash规则一键配置-claude专用版：Clash Verge Rev「全局扩展脚本」
-// 版本 v1.0（2026-12-04）。内容和 2026-11-30 在 Windows 上实测通过的标准配置一致
+// 版本 v1.1（2026-12-04）。规则和 2026-11-30 在 Windows 上实测通过的标准配置一致
+// v1.1：STANDARD 里加了 requirements（客户端和内核的版本要求，给检测脚本用），规则本身没变
 //
 // 作用：不管导入的是机场订阅还是本地配置，每次加载都把下面这些强制改成标准状态——
 //   1. 所有节点 udp:false；全部节点（含 proxy-providers）合并进唯一的 select 分组「节点选择」，订阅自带的其他分组删掉
@@ -13,7 +14,14 @@
 
 /*STANDARD-BEGIN*/
 var STANDARD = {
-  "version": "1.0",
+  "version": "1.1",
+  "requirements": {
+    "mihomoMin": "1.18.10",
+    "mihomoMinReason": "标准 DNS 里的 direct-nameserver 从 mihomo v1.18.10 才有，更老的内核会忽略它",
+    "vergeTested": "2.5.10",
+    "vergeRepo": "clash-verge-rev/clash-verge-rev",
+    "mihomoRepo": "MetaCubeX/mihomo"
+  },
   "group": "节点选择",
   "stunPorts": [3478, 3479, 5349, 19302, 19305, 19308, 19309],
   "top": {

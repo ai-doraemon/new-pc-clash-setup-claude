@@ -46,7 +46,13 @@ description: 新电脑clash规则一键配置-claude专用版。在 Windows 或 
 - Windows 选 `x64-setup.exe`（ARM 设备选 `arm64-setup.exe`）。
 - Mac：Apple 芯片选 `aarch64.dmg`，Intel 芯片选 `x64.dmg`。第一次打开如果提示「无法验证开发者」，到 系统设置 → 隐私与安全性 里点「仍要打开」。
 
-标准是在 Clash Verge Rev 2.5.x（mihomo v1.19.x）上实测的。版本不同问题一般不大，检测脚本以实际运行的内核为准。界面文字和按钮位置可能因版本而不同，找不到时让用户截图给你看。
+**版本要求**（写在 STANDARD 的 `requirements` 里，检测脚本自动检查）：
+- 客户端必须是 **Clash Verge Rev**。旧的 Clash Verge（已停止维护）、Clash for Windows 这类客户端不支持，要换装。
+- 内核必须是 **mihomo**，并且不低于 **v1.18.10**。原因是标准 DNS 里的 `direct-nameserver` 从这个版本才有，更老的内核会忽略它。内核随 Clash Verge Rev 一起更新，不用单独装。
+- 建议客户端用最新正式版。标准在 Clash Verge Rev 2.5.10（mihomo v1.19.34）上实测过；低于 2.0 的版本没测过。
+- 设置里的内核建议选正式版 `verge-mihomo`，不要用 Alpha 测试版。
+
+装好以后，先跑一次检测（第 6 步的命令，不加 `-Verify`），看「客户端软件」部分有没有问题，再继续往下配。界面文字和按钮位置可能因版本而不同，找不到时让用户截图给你看。
 
 ### 2. 导入节点（用户自己做）
 
@@ -114,13 +120,16 @@ Mac：
 perl "<SKILL_DIR>/scripts/mac/clash-check.pl" --verify
 ```
 
-不加 `-Verify` / `--verify` 是只读体检，不发任何请求。加了会真的访问 claude.ai、api.anthropic.com、googletagmanager、doubleclick（应该走节点），以及百度、B 站海外 CDN（应该直连，对方看到本机 IP 是正常的）。
+检测分两部分：「客户端软件」（客户端是不是 Clash Verge Rev、是不是最新版、内核是不是 mihomo 且满足最低版本）和「分流配置」。
+
+不加 `-Verify` / `--verify` 是只读体检，不改任何设置，只会访问 `api.github.com` 查询最新版本号；连这个也不想访问时，加 `-Offline` / `--offline`。加了 `-Verify` 会真的访问 claude.ai、api.anthropic.com、googletagmanager、doubleclick（应该走节点），以及百度、B 站海外 CDN（应该直连，对方看到本机 IP 是正常的）。
 
 Mac 自带 perl 和 curl，不用另外安装。Windows 的检测脚本 Windows PowerShell 5.1 和 PowerShell 7 都能跑。
 
 输出怎么读：
 - `√` 通过、`!` 提醒、`×` 不一致；`##CLASH|ok/warn/bad/error|摘要` 是体检结论。
 - `##CLASHLEAK|yes|原因`：**确定会用本机 IP 直连出去**的问题（不是规则模式、兜底规则是 DIRECT、分组选了 DIRECT、DNS 覆写开着）。最先告诉用户。
+- `##VERSION|客户端/内核|ok/warn/bad|已装版本|最新版本|说明`：软件版本。客户端不是最新只算提醒；内核不是 mihomo，或者低于最低版本，算不一致。
 - `##EGRESS|代理端口/TUN|ok/bad|...`：claude.ai 看到的出口国家和 IP，两条路径都不能是 CN。
 - `##ROUTE|名称|ok/bad|实际命中规则 → 出口`，`##VERIFY|ok/bad|摘要`。
 
@@ -130,6 +139,11 @@ Mac 自带 perl 和 curl，不用另外安装。Windows 的检测脚本 Windows 
 
 | 检测结果 | 原因和修法 |
 |---|---|
+| Clash Verge Rev 不是最新版 | 请用户到官方发布页下载最新版覆盖安装（配置会保留）。不影响防泄露，但旧版可能有已修复的问题 |
+| 内核不是 mihomo / 低于最低版本 | 先更新 Clash Verge Rev，再到 设置 → 内核 选 `verge-mihomo` |
+| 装的是旧版 Clash Verge | 卸载后安装 Clash Verge Rev，节点重新导入 |
+| 读不到客户端版本号 | 便携版或装在非默认位置，不影响其他检测；可以让用户在 Clash Verge 的「设置 → 关于」里看版本号 |
+| 查不到最新版本号 | 没联网或 GitHub 访问受限。先把节点配通再检测，或者让用户自己去发布页看 |
 | 多出分组 / 规则对不上 / dns、sniffer 不一致 | 全局扩展脚本没生效：确认粘贴在「全局扩展脚本」而不是某份订阅的扩展里；保存后点一下当前配置 |
 | 规则只剩 MATCH,REJECT | 脚本运行出错，按设计故意断网防泄露。把配置里异常的部分（比如节点的 `dialer-proxy` 引用了已删掉的分组）告诉用户，必要时换一份配置试 |
 | 「节点选择」是 REJECT | 当前配置里没有节点，回到第 2 步 |

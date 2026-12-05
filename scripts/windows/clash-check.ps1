@@ -6,10 +6,12 @@
 #   powershell -NoProfile -ExecutionPolicy Bypass -File clash-check.ps1            只读体检
 #   powershell -NoProfile -ExecutionPolicy Bypass -File clash-check.ps1 -Verify    体检 + 实测（会真的发几个请求，看出口国家和每个请求命中的规则）
 #   -ClashDir <目录>   自动找不到 Clash Verge 配置目录时指定
+#   -Offline           不联网查最新版本（默认会访问 api.github.com 查询 Clash Verge Rev 和 mihomo 的最新版本号）
 # 输出：每项一行 √（通过）/ !（提醒）/ ×（不一致）；最后是结论行 ##CLASH|ok/warn/bad/error|摘要
 #       确定会让流量用本机 IP 直连出去的问题，另外输出 ##CLASHLEAK|yes|原因（优先告诉用户）
+#       客户端软件和内核版本另外输出 ##VERSION|客户端/内核|ok/warn/bad|已装版本|最新版本|说明
 #       -Verify 时多输出 ##EGRESS|...、##ROUTE|名称|ok/bad|实际走向、##VERIFY|ok/bad|摘要
-param([switch]$Verify, [string]$ClashDir = '', [switch]$ForcePipe)   # -ForcePipe：只用命名管道连内核（测试用）
+param([switch]$Verify, [string]$ClashDir = '', [switch]$Offline, [switch]$ForcePipe)   # -ForcePipe：只用命名管道连内核（测试用）
 $ErrorActionPreference = 'Continue'
 $ProgressPreference = 'SilentlyContinue'
 try { [Console]::OutputEncoding = [Text.Encoding]::UTF8 } catch {}
@@ -184,17 +186,66 @@ $mixed = if ($rt -match '(?m)^mixed-port:\s*(\d+)') { [int]$Matches[1] } else { 
 $script:UseHttp = $false
 if ($ctl -and -not $ForcePipe) { try { $script:UseHttp = $true; [void](Invoke-ClashApi '/version') } catch { $script:UseHttp = $false } }
 
-# ---------- Clash Verge 自己的设置（verge.yaml，界面上的开关）----------
-$vp = Join-Path $dir 'verge.yaml'
-if (Test-Path $vp) {
-    $vg = Read-Utf8 $vp
-    if ($vg -match '(?m)^enable_dns_settings:\s*true') { Add-Item 'bad' 'Clash Verge 的「DNS 覆写」开着：它会用自己的 DNS 设置盖掉标准 DNS（国内 DoH、不走规则 → DNS 泄露）。到 设置 → DNS 覆写 关掉' -Leak }
-    else { Add-Item 'ok' '「DNS 覆写」关着（标准 DNS 生效）' }
+# ---------- 客户端软件：装的是不是 Clash Verge Rev、版本新不新 ----------
+function ConvertTo-VerNums([string]$v) { $m = [regex]::Match([string]$v, '(\d+)\.(\d+)(?:\.(\d+))?'); if (-not $m.Success) { return $null }; @([int]$m.Groups[1].Value, [int]$m.Groups[2].Value, [int]('0' + $m.Groups[3].Value)) }
+function Compare-Ver([string]$a, [string]$b) {   # a<b 返回 -1，相等 0，a>b 返回 1；读不出版本号返回 $null
+    $x = ConvertTo-VerNums $a; $y = ConvertTo-VerNums $b
+    if (-not $x -or -not $y) { return $null }
+    for ($i = 0; $i -lt 3; $i++) { if ($x[$i] -lt $y[$i]) { return -1 }; if ($x[$i] -gt $y[$i]) { return 1 } }
+    0
 }
+function Get-LatestTag([string]$repo) {   # GitHub 上最新正式版的版本号；先经 Clash 代理，不通再直连
+    if ($Offline) { return '' }
+    foreach ($via in @(@('-x', "http://127.0.0.1:$mixed"), @('--noproxy', '*'))) {
+        $j = (& curl.exe @via -s --max-time 8 -H 'Accept: application/vnd.github+json' "https://api.github.com/repos/$repo/releases/latest" 2>$null) -join "`n"
+        if ($j -match '"tag_name"\s*:\s*"([^"]+)"') { return $Matches[1] }
+    }
+    ''
+}
+$Req = $Std.requirements
+Write-Output '【客户端软件】'
+if ((Split-Path $dir -Leaf) -eq 'clash-verge') { Add-Item 'bad' '装的是已停止维护的旧版 Clash Verge（不是 Clash Verge Rev）。请卸载后安装 Clash Verge Rev' }
+$vergeVer = ''
+$vproc = Get-Process -Name 'clash-verge', 'Clash Verge' -ErrorAction SilentlyContinue | Where-Object { $_.Path } | Select-Object -First 1
+if ($vproc) { $vergeVer = (Get-Item -LiteralPath $vproc.Path).VersionInfo.ProductVersion }
+if (-not $vergeVer) {
+    foreach ($k in 'HKCU:\Software\Microsoft\Windows\CurrentVersion\Uninstall\*', 'HKLM:\Software\Microsoft\Windows\CurrentVersion\Uninstall\*', 'HKLM:\Software\WOW6432Node\Microsoft\Windows\CurrentVersion\Uninstall\*') {
+        $e = Get-ItemProperty $k -ErrorAction SilentlyContinue | Where-Object { $_.DisplayName -like 'Clash Verge*' } | Select-Object -First 1
+        if ($e -and $e.DisplayVersion) { $vergeVer = $e.DisplayVersion; break }
+    }
+}
+$vergeLatest = Get-LatestTag $Req.vergeRepo
+if (-not $vergeVer) { Add-Item 'warn' '读不到 Clash Verge Rev 的版本号（便携版？）'; Write-Output "##VERSION|客户端|warn||$vergeLatest|读不到已装版本" }
+else {
+    $c = Compare-Ver $vergeVer $vergeLatest
+    if ($Offline) { Add-Item 'ok' "Clash Verge Rev $vergeVer（离线模式，没查最新版本）"; Write-Output "##VERSION|客户端|ok|$vergeVer||离线模式" }
+    elseif (-not $vergeLatest) { Add-Item 'warn' "Clash Verge Rev $vergeVer（查不到最新版本号：没联网或 GitHub 访问受限）"; Write-Output "##VERSION|客户端|warn|$vergeVer||查不到最新版本" }
+    elseif ($c -lt 0) { Add-Item 'warn' "Clash Verge Rev $vergeVer，不是最新版（最新 $vergeLatest）。建议到官方发布页更新"; Write-Output "##VERSION|客户端|warn|$vergeVer|$vergeLatest|有新版本" }
+    else { Add-Item 'ok' "Clash Verge Rev $vergeVer（已是最新）"; Write-Output "##VERSION|客户端|ok|$vergeVer|$vergeLatest|已是最新" }
+    if ((Compare-Ver $vergeVer '2.0.0') -lt 0) { Add-Item 'warn' "Clash Verge Rev $vergeVer 太旧，本 skill 只在 $($Req.vergeTested) 上实测过，建议更新" }
+}
+
+$vp = Join-Path $dir 'verge.yaml'
+$vg = if (Test-Path $vp) { Read-Utf8 $vp } else { '' }
+if ($vg -match '(?m)^clash_core:\s*(\S+)' -and $Matches[1] -like '*alpha*') { Add-Item 'warn' '用的是 Alpha（测试版）内核。建议到 设置 → 内核 切回正式版 verge-mihomo' }
 
 # ---------- 问正在运行的内核 ----------
 try { $ver = Invoke-ClashApi '/version'; $cfg = Invoke-ClashApi '/configs'; $rules = (Invoke-ClashApi '/rules').rules; $px = (Invoke-ClashApi '/proxies').proxies }
 catch { Add-Item 'bad' '连不上 Clash 内核：Clash Verge 没开，或者内核没在运行'; Exit-Check 'error' '连不上 Clash 内核' }
+
+# 内核：必须是 mihomo（Clash Meta），版本不能低于标准要求
+$kver = [string]$ver.version
+$kLatest = Get-LatestTag $Req.mihomoRepo
+if (-not $ver.meta) { Add-Item 'bad' "内核不是 mihomo（$kver）：标准里的 GEOSITE、RULE-SET、嗅探、respect-rules 都用不了。到 设置 → 内核 选 verge-mihomo"; Write-Output "##VERSION|内核|bad|$kver|$kLatest|不是 mihomo 内核" }
+elseif ((Compare-Ver $kver $Req.mihomoMin) -lt 0) { Add-Item 'bad' "mihomo 内核 $kver 太旧，最低要 v$($Req.mihomoMin)：$($Req.mihomoMinReason)。请更新 Clash Verge Rev（内核随客户端更新）"; Write-Output "##VERSION|内核|bad|$kver|$kLatest|低于最低要求 v$($Req.mihomoMin)" }
+elseif ($kLatest -and (Compare-Ver $kver $kLatest) -lt 0) { Add-Item 'ok' "mihomo 内核 $kver（满足最低要求 v$($Req.mihomoMin)；上游最新 $kLatest，会随 Clash Verge Rev 更新）"; Write-Output "##VERSION|内核|ok|$kver|$kLatest|满足要求，上游有新版" }
+else { Add-Item 'ok' "mihomo 内核 $kver（满足最低要求 v$($Req.mihomoMin)$(if ($kLatest) { '，已是最新' })）"; Write-Output "##VERSION|内核|ok|$kver|$kLatest|满足要求" }
+Write-Output '【分流配置】'
+# Clash Verge 自己的设置（verge.yaml，界面上的开关）
+if ($vg) {
+    if ($vg -match '(?m)^enable_dns_settings:\s*true') { Add-Item 'bad' 'Clash Verge 的「DNS 覆写」开着：它会用自己的 DNS 设置盖掉标准 DNS（国内 DoH、不走规则 → DNS 泄露）。到 设置 → DNS 覆写 关掉' -Leak }
+    else { Add-Item 'ok' '「DNS 覆写」关着（标准 DNS 生效）' }
+}
 
 if ($cfg.mode -eq 'rule') { Add-Item 'ok' '规则模式' }
 else {

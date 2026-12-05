@@ -8,16 +8,18 @@
 #   perl clash-check.pl              只读体检
 #   perl clash-check.pl --verify     体检 + 实测（真的发几个请求，看出口国家和每个请求命中的规则）
 #   --dir <目录>                      自动找不到 Clash Verge 配置目录时指定
-# 输出格式和 Windows 版相同：√ / ! / × 开头的说明行，##CLASH|…、##CLASHLEAK|…、##EGRESS|…、##ROUTE|…、##VERIFY|…
+#   --offline                         不联网查最新版本（默认会访问 api.github.com 查询 Clash Verge Rev 和 mihomo 的最新版本号）
+# 输出格式和 Windows 版相同：√ / ! / × 开头的说明行，##CLASH|…、##CLASHLEAK|…、##VERSION|…、##EGRESS|…、##ROUTE|…、##VERIFY|…
 use strict;
 use warnings;
 use JSON::PP;
 use File::Basename qw(dirname);
 use File::Spec;
 
-my ($VERIFY, $DIR) = (0, '');
+my ($VERIFY, $DIR, $OFFLINE) = (0, '', 0);
 for (my $i = 0; $i < @ARGV; $i++) {
     if ($ARGV[$i] eq '--verify') { $VERIFY = 1 }
+    elsif ($ARGV[$i] eq '--offline') { $OFFLINE = 1 }
     elsif ($ARGV[$i] eq '--dir') { $DIR = $ARGV[++$i] // '' }
 }
 my $here = dirname(File::Spec->rel2abs($0));
@@ -169,16 +171,73 @@ sub api {
 my $okHttp = eval { $ctl ne '' && api('/version') && 1 };
 $USE_SOCK = 1 unless $okHttp;
 
-# ---------- Clash Verge 自己的设置 ----------
-if (my $vg = slurp("$dir/verge.yaml")) {
-    if ($vg =~ /^enable_dns_settings:\s*true/m) { item('bad', 'Clash Verge 的「DNS 覆写」开着：它会用自己的 DNS 设置盖掉标准 DNS（国内 DoH、不走规则 → DNS 泄露）。到 设置 → DNS 覆写 关掉', 1); }
-    else { item('ok', '「DNS 覆写」关着（标准 DNS 生效）'); }
+# ---------- 客户端软件：装的是不是 Clash Verge Rev、版本新不新 ----------
+sub ver_nums { my $v = shift // ''; return $v =~ /(\d+)\.(\d+)(?:\.(\d+))?/ ? ($1, $2, $3 // 0) : (); }
+sub cmp_ver {   # a<b 返回 -1，相等 0，a>b 返回 1；读不出版本号返回 undef
+    my @x = ver_nums(shift); my @y = ver_nums(shift);
+    return undef unless @x && @y;
+    for my $i (0 .. 2) { return -1 if $x[$i] < $y[$i]; return 1 if $x[$i] > $y[$i]; }
+    return 0;
 }
+sub latest_tag {   # GitHub 上最新正式版的版本号；先经 Clash 代理，不通再直连
+    my $repo = shift;
+    return '' if $OFFLINE;
+    for my $via (['-x', "http://127.0.0.1:$mixed"], ['--noproxy', '*']) {
+        open(my $fh, '-|', 'curl', @$via, '-s', '--max-time', '8', '-H', 'Accept: application/vnd.github+json', "https://api.github.com/repos/$repo/releases/latest") or next;
+        local $/; my $j = <$fh> // ''; close $fh;
+        return $1 if $j =~ /"tag_name"\s*:\s*"([^"]+)"/;
+    }
+    return '';
+}
+my $REQ = $STD->{requirements} || {};
+print "【客户端软件】\n";
+item('bad', '装的是已停止维护的旧版 Clash Verge（不是 Clash Verge Rev）。请卸载后安装 Clash Verge Rev') if $dir =~ m{/clash-verge/?$};
+my $vergeVer = '';
+{   # 先找正在运行的 App，再找常见安装位置，读 Info.plist 里的版本号
+    my @apps;
+    if (open(my $ps, '-|', 'ps -axo comm= 2>/dev/null')) { while (<$ps>) { push @apps, $1 if m{^(.*?\.app)/Contents/MacOS/}i && /verge/i; } close $ps; }
+    push @apps, '/Applications/Clash Verge.app', "$ENV{HOME}/Applications/Clash Verge.app";
+    for my $app (@apps) {
+        my $pl = slurp("$app/Contents/Info.plist") // next;
+        if ($pl =~ m{<key>CFBundleShortVersionString</key>\s*<string>([^<]+)</string>}) { $vergeVer = $1; last; }
+        if (open(my $d, '-|', 'defaults', 'read', "$app/Contents/Info", 'CFBundleShortVersionString')) { my $v = <$d> // ''; close $d; chomp $v; if ($v ne '') { $vergeVer = $v; last; } }
+    }
+}
+my $vergeLatest = latest_tag($REQ->{vergeRepo} // 'clash-verge-rev/clash-verge-rev');
+if ($vergeVer eq '') { item('warn', '读不到 Clash Verge Rev 的版本号（装在别的位置？）'); print "##VERSION|客户端|warn||$vergeLatest|读不到已装版本\n"; }
+else {
+    my $c = cmp_ver($vergeVer, $vergeLatest);
+    if ($OFFLINE) { item('ok', "Clash Verge Rev $vergeVer（离线模式，没查最新版本）"); print "##VERSION|客户端|ok|$vergeVer||离线模式\n"; }
+    elsif ($vergeLatest eq '') { item('warn', "Clash Verge Rev $vergeVer（查不到最新版本号：没联网或 GitHub 访问受限）"); print "##VERSION|客户端|warn|$vergeVer||查不到最新版本\n"; }
+    elsif (defined $c && $c < 0) { item('warn', "Clash Verge Rev $vergeVer，不是最新版（最新 $vergeLatest）。建议到官方发布页更新"); print "##VERSION|客户端|warn|$vergeVer|$vergeLatest|有新版本\n"; }
+    else { item('ok', "Clash Verge Rev $vergeVer（已是最新）"); print "##VERSION|客户端|ok|$vergeVer|$vergeLatest|已是最新\n"; }
+    my $old = cmp_ver($vergeVer, '2.0.0');
+    item('warn', "Clash Verge Rev $vergeVer 太旧，本 skill 只在 " . ($REQ->{vergeTested} // '2.5') . ' 上实测过，建议更新') if defined $old && $old < 0;
+}
+my $vg = slurp("$dir/verge.yaml") // '';
+item('warn', '用的是 Alpha（测试版）内核。建议到 设置 → 内核 切回正式版 verge-mihomo') if $vg =~ /^clash_core:\s*\S*alpha/m;
 
 # ---------- 问正在运行的内核 ----------
 my ($ver, $cfg, $rules, $px);
 eval { $ver = api('/version'); $cfg = api('/configs'); $rules = api('/rules')->{rules}; $px = api('/proxies')->{proxies}; 1 }
     or do { item('bad', '连不上 Clash 内核：Clash Verge 没开，或者内核没在运行'); finish('error', '连不上 Clash 内核'); };
+
+# 内核：必须是 mihomo（Clash Meta），版本不能低于标准要求
+my $kver = $ver->{version} // '';
+my $kmin = $REQ->{mihomoMin} // '1.18.10';
+my $kLatest = latest_tag($REQ->{mihomoRepo} // 'MetaCubeX/mihomo');
+my $kc = cmp_ver($kver, $kmin);
+if (!$ver->{meta}) { item('bad', "内核不是 mihomo（$kver）：标准里的 GEOSITE、RULE-SET、嗅探、respect-rules 都用不了。到 设置 → 内核 选 verge-mihomo"); print "##VERSION|内核|bad|$kver|$kLatest|不是 mihomo 内核\n"; }
+elsif (defined $kc && $kc < 0) { item('bad', "mihomo 内核 $kver 太旧，最低要 v$kmin：" . ($REQ->{mihomoMinReason} // '') . '。请更新 Clash Verge Rev（内核随客户端更新）'); print "##VERSION|内核|bad|$kver|$kLatest|低于最低要求 v$kmin\n"; }
+elsif ($kLatest ne '' && (cmp_ver($kver, $kLatest) // 0) < 0) { item('ok', "mihomo 内核 $kver（满足最低要求 v$kmin；上游最新 $kLatest，会随 Clash Verge Rev 更新）"); print "##VERSION|内核|ok|$kver|$kLatest|满足要求，上游有新版\n"; }
+else { item('ok', "mihomo 内核 $kver（满足最低要求 v$kmin" . ($kLatest ne '' ? '，已是最新' : '') . '）'); print "##VERSION|内核|ok|$kver|$kLatest|满足要求\n"; }
+
+print "【分流配置】\n";
+# Clash Verge 自己的设置（verge.yaml，界面上的开关）
+if ($vg ne '') {
+    if ($vg =~ /^enable_dns_settings:\s*true/m) { item('bad', 'Clash Verge 的「DNS 覆写」开着：它会用自己的 DNS 设置盖掉标准 DNS（国内 DoH、不走规则 → DNS 泄露）。到 设置 → DNS 覆写 关掉', 1); }
+    else { item('ok', '「DNS 覆写」关着（标准 DNS 生效）'); }
+}
 
 my $gnow = $px->{GLOBAL} ? ($px->{GLOBAL}{now} // '') : '';
 if (($cfg->{mode} // '') eq 'rule') { item('ok', '规则模式'); }
