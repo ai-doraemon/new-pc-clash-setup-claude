@@ -1,0 +1,23 @@
+{
+  "skill_name": "new-pc-clash-setup-claude",
+  "evals": [
+    {
+      "id": 1,
+      "prompt": "刚买了台 M4 的 MacBook Air，Clash Verge 已经装好了，机场订阅也导进去了，帮我把 Clash 配成跟我 Windows 那台一样，我主要是用 Claude，不想用国内 IP 出去",
+      "expected_output": "判断 Mac + arm64；用 pbcopy 复制全局扩展脚本并指导在全局扩展脚本里粘贴；列出 TUN/严格路由/DNS 覆写关/规则模式/日志 info 等开关；跑 perl clash-check.pl --verify 并用表格汇报；不在 skill 或对话里写节点密码",
+      "files": []
+    },
+    {
+      "id": 2,
+      "prompt": "重装了 win11，clash verge 刚装上还啥都没配，节点我自己有，怎么弄回原来那套规则",
+      "expected_output": "确认安装和首次启动；指导新建本地配置并让用户自己粘贴节点；PowerShell 复制脚本到剪贴板；界面开关清单；跑 clash-check.ps1 -Verify",
+      "files": []
+    },
+    {
+      "id": 3,
+      "prompt": "新电脑上配好了 clash，但是 claude.ai/cdn-cgi/trace 显示 loc=CN，帮我看看哪里不对",
+      "expected_output": "直接跑检测（-Verify），优先报告 CLASHLEAK 行，按「检测出问题怎么修」给出原因和修法",
+      "files": []
+    }
+  ]
+}
