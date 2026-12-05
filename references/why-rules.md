@@ -44,6 +44,6 @@ Loyalsoldier 的 direct 名单里混着大约 700 条海外域名（googletagman
 
 - **DNS**：fake-ip；`respect-rules: true`，DNS 查询本身也走规则，所以 1.1.1.1 / 8.8.8.8 的加密 DNS 会经海外出口；`nameserver-policy` 里 `geosite:geolocation-!cn` 排在 `geosite:cn,private` 前面，两份名单里都有的域名按海外处理；节点自己的域名和直连域名用国内 DNS（223.5.5.5、119.29.29.29），节点挂了也不影响国内上网。
 - **嗅探**：开着，`parse-pure-ip: true`，`override-destination: false`。程序自己查 DNS、拿 IP 直接连时，从 TLS、QUIC、HTTP 里认出域名再分流。认出的域名只用来判断走哪条规则，不改连接目标。
-- **分组**：只有一个「节点选择」（select 类型），里面只有节点、没有 DIRECT。用户明确要求过不要额外分组（比如以前的「Claude出口」）。
+- **分组**：只有一个「节点选择」（select 类型），里面只有节点、没有 DIRECT。不另建「Claude 出口」之类的额外分组：分组越多，越容易出现某个分组误选 DIRECT 的情况。
 - **Clash Verge 的「DNS 覆写」必须关**：开着会用 Clash Verge 自己的 DNS 设置盖掉上面这套。
 - **TUN + 严格路由**：让不认系统代理的程序也进 Clash，同时挡住绕过 TUN 直接发给运营商的 DNS。

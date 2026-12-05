@@ -274,7 +274,7 @@ if (Test-Path $prof) {
     $norm = { param($x) ($x -replace "`r`n", "`n").Trim() }
     if ((& $norm $gtext) -eq (& $norm $assetText)) { Add-Item 'ok' "全局扩展脚本是本 skill 的 v$($Std.version)" }
     elseif ($gtext -match 'STANDARD-BEGIN') { Add-Item 'warn' '全局扩展脚本是本 skill 的，但和 skill 里的版本不完全一样（改过或旧版）' }
-    else { Add-Item 'warn' '全局扩展脚本不是本 skill 的（规则如果都对，说明是用别的方式配的，比如原来那台电脑）' }
+    else { Add-Item 'warn' '全局扩展脚本不是本 skill 的（如果其他项都通过，说明规则是用别的方式配的，状态仍然一致）' }
     if ($pt -match '(?m)^current:\s*(\S+)') {
         $cm = [regex]::Match($pt, '(?ms)^- uid: ' + [regex]::Escape($Matches[1]) + '\s*\n(.*?)(?=^- uid: |\z)')
         foreach ($kind in 'merge', 'script', 'rules', 'groups') {

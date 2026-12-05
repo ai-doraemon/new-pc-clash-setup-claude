@@ -256,7 +256,7 @@ if (my $pt = slurp("$dir/profiles.yaml")) {
     my $norm = sub { my $x = shift; $x =~ s/\r\n/\n/g; $x =~ s/^\s+|\s+$//g; $x };
     if ($norm->($gtext) eq $norm->($assetText)) { item('ok', "全局扩展脚本是本 skill 的 v$STD->{version}"); }
     elsif ($gtext =~ /STANDARD-BEGIN/) { item('warn', '全局扩展脚本是本 skill 的，但和 skill 里的版本不完全一样（改过或旧版）'); }
-    else { item('warn', '全局扩展脚本不是本 skill 的（规则如果都对，说明是用别的方式配的，比如原来那台电脑）'); }
+    else { item('warn', '全局扩展脚本不是本 skill 的（如果其他项都通过，说明规则是用别的方式配的，状态仍然一致）'); }
     if ($pt =~ /^current:\s*(\S+)/m) {
         my $cur = $1;
         my ($cb) = $pt =~ /^- uid: \Q$cur\E\s*\n(.*?)(?=^- uid: |\z)/ms;
