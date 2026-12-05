@@ -214,6 +214,8 @@ new-pc-clash-setup-claude/
 ├── scripts/
 │   ├── windows/clash-check.ps1       Windows 检测脚本（只读）
 │   └── mac/clash-check.pl            Mac 检测脚本（只读）
+├── evals/
+│   └── evals.json                    测试用例：检验 AI Agent 能否按 SKILL.md 正确配置
 └── references/
     └── why-rules.md                  每条规则为什么这样设置
 ```
