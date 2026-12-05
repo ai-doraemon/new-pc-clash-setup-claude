@@ -54,7 +54,7 @@
 按 `Win` 键，搜索并打开 **PowerShell**，粘贴下面这行命令后按回车：
 
 ```powershell
-git clone https://github.com/stcd99783-cyber/new-pc-clash-setup-claude.git "$env:USERPROFILE\.claude\skills\new-pc-clash-setup-claude"
+git clone https://github.com/ai-doraemon/new-pc-clash-setup-claude.git "$env:USERPROFILE\.claude\skills\new-pc-clash-setup-claude"
 ```
 
 看到 `done` 之类的字样，就是下载完成了。
@@ -98,7 +98,7 @@ git --version
 在终端里粘贴下面这行命令后按回车：
 
 ```bash
-git clone https://github.com/stcd99783-cyber/new-pc-clash-setup-claude.git ~/.claude/skills/new-pc-clash-setup-claude
+git clone https://github.com/ai-doraemon/new-pc-clash-setup-claude.git ~/.claude/skills/new-pc-clash-setup-claude
 ```
 
 > 和 Windows 一样，用其他 AI Agent 的话，可以换成任何位置。
