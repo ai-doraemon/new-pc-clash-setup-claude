@@ -312,6 +312,7 @@ Mac 把路径换成 `~/.claude/skills/new-pc-clash-setup-claude`。看不懂改�
 new-pc-clash-setup-claude/
 ├── SKILL.md                          给 AI Agent 看的操作说明
 ├── README.md                         本说明
+├── LICENSE                           开源协议（MIT）
 ├── 新电脑配置说明.md                  手动配置的详细步骤
 ├── assets/
 │   └── clash-verge-global-script.js  全局扩展脚本（整套规则都在这里）
@@ -329,3 +330,13 @@ new-pc-clash-setup-claude/
 - 本项目不包含任何节点、订阅链接、密码或个人信息。
 - 检测脚本只读取配置，不会修改 Clash 或系统的任何设置。默认会访问 `api.github.com` 查询最新版本号（加 `-Offline` / `--offline` 可跳过）；加上 `-Verify` / `--verify` 时还会访问几个公开网站来测试路由，向 `time.windows.com` / `time.apple.com` 发一次对时查询（只查询，不改系统时间），并测一遍分组里所有节点的延迟。
 - 规则脚本只在 Clash Verge Rev 内部运行，不会上传任何数据。
+
+## 开源协议
+
+本项目以 [MIT 协议](LICENSE) 开源。简单说：
+
+- 任何人都可以免费使用、复制、修改、再发布本项目，包括用于商业用途；
+- 唯一的要求是保留原来的版权声明和协议全文（也就是 `LICENSE` 文件里的内容）；
+- 本项目「按原样提供」，作者不对使用它造成的任何问题负责。配置代理、修改网络设置前，请自己确认后果。
+
+具体条款以 [LICENSE](LICENSE) 原文（英文）为准。
