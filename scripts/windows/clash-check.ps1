@@ -10,7 +10,7 @@
 # 输出：每项一行 √（通过）/ !（提醒）/ ×（不一致）；最后是结论行 ##CLASH|ok/warn/bad/error|摘要
 #       确定会让流量用本机 IP 直连出去的问题，另外输出 ##CLASHLEAK|yes|原因（优先告诉用户）
 #       客户端软件和内核版本另外输出 ##VERSION|客户端/内核|ok/warn/bad|已装版本|最新版本|说明
-#       -Verify 时多输出 ##EGRESS|...、##ROUTE|名称|ok/bad|实际走向、##VERIFY|ok/bad|摘要
+#       -Verify 时多输出 ##EGRESS|代理端口/TUN/IPv6|...、##CLOCK|ok/warn/bad|...、##NODE|ok/bad|...、##ROUTE|名称|ok/bad|实际走向、##VERIFY|ok/bad|摘要
 param([switch]$Verify, [string]$ClashDir = '', [switch]$Offline, [switch]$ForcePipe)   # -ForcePipe：只用命名管道连内核（测试用）
 $ErrorActionPreference = 'Continue'
 $ProgressPreference = 'SilentlyContinue'
@@ -18,6 +18,8 @@ try { [Console]::OutputEncoding = [Text.Encoding]::UTF8 } catch {}
 $Here = Split-Path -Parent $MyInvocation.MyCommand.Path
 $SkillDir = Split-Path (Split-Path $Here)
 $ScriptAsset = Join-Path $SkillDir 'assets\clash-verge-global-script.js'
+# Windows 10 1803 之前的版本和部分 LTSC 没有自带 curl.exe：版本查询和实测都靠它
+$HasCurl = [bool](Get-Command curl.exe -CommandType Application -ErrorAction SilentlyContinue)
 
 # ---------- 工具函数（PS 5.1 里 R、curl 等是内置别名，函数名一律「动词-名词」）----------
 function Read-Utf8([string]$p) { [IO.File]::ReadAllText($p, (New-Object Text.UTF8Encoding($false))) }
@@ -97,32 +99,62 @@ function Compare-Flat([string]$what, [string[]]$want, [string[]]$have) {
     foreach ($k in $mk.Keys) { $d += "少了 $k=$($mk[$k])" }
     @($d | ForEach-Object { "$what：$_" })
 }
-$TypeMap = @{ 'DOMAIN' = 'Domain'; 'DOMAIN-SUFFIX' = 'DomainSuffix'; 'DOMAIN-KEYWORD' = 'DomainKeyword'; 'DOMAIN-REGEX' = 'DomainRegex'; 'IP-CIDR' = 'IPCIDR'; 'IP-CIDR6' = 'IPCIDR'
-    'SRC-IP-CIDR' = 'SrcIPCIDR'; 'DST-PORT' = 'DstPort'; 'SRC-PORT' = 'SrcPort'; 'GEOSITE' = 'GeoSite'; 'GEOIP' = 'GeoIP'; 'RULE-SET' = 'RuleSet'; 'MATCH' = 'Match'; 'NETWORK' = 'Network'
-    'PROCESS-NAME' = 'Process'; 'PROCESS-PATH' = 'ProcessPath' }
-function ConvertTo-ApiRule([string]$rule) {   # 配置写法 → 控制接口 /rules 的写法
-    if ($rule -match '^(AND|OR|NOT),\((.*)\),([^,()]+)$') {
-        $op = $Matches[1]; $tg = $Matches[3]
-        $parts = @(($Matches[2].Trim('(', ')') -split '\),\s*\(') | ForEach-Object { $kv = $_ -split ',', 2; $t = $TypeMap[$kv[0].Trim().ToUpper()]; if (-not $t) { $t = $kv[0].Trim() }; "($t,$($kv[1].Trim()))" })
-        $sep = if ($op -eq 'AND') { ' && ' } elseif ($op -eq 'OR') { ' || ' } else { ' ' }
-        return "$op|($($parts -join $sep))|$tg"
-    }
-    $f = @($rule -split ',' | ForEach-Object { $_.Trim() } | Where-Object { $_ -ne 'no-resolve' })
-    $t = $TypeMap[$f[0].ToUpper()]; if (-not $t) { $t = $f[0] }
-    if ($t -eq 'Match') { return "Match||$($f[1])" }
-    "$t|$($f[1])|$($f[2])"
+# 规则统一换成「类型|内容|出口」的规范写法再比较，不依赖 mihomo /rules 接口的具体输出格式：
+#   类型去掉连字符、转小写（DOMAIN-SUFFIX 和 DomainSuffix 都变成 domainsuffix），
+#   AND/OR/NOT 只提取里面的 (类型,值) 子条件，不管接口写成 ((A,B),(C,D)) 还是 (A,B) && (C,D)
+$TypeAlias = @{}   # 接口和配置写法对不上的类型放这里（目前实测都能直接对上：PROCESS-NAME ↔ ProcessName）
+function ConvertTo-CanonType([string]$t) { $x = ($t.Trim() -replace '-', '').ToLower(); if ($TypeAlias.ContainsKey($x)) { $TypeAlias[$x] } else { $x } }
+function ConvertTo-CanonLogic([string]$op, [string]$payload, [string]$target) {
+    $parts = @([regex]::Matches($payload, '\(\s*([A-Za-z][\w-]*)\s*,\s*([^(),]+?)\s*(?:,\s*no-resolve\s*)?\)') | ForEach-Object { "($(ConvertTo-CanonType $_.Groups[1].Value),$($_.Groups[2].Value.Trim().ToLower()))" })
+    "$($op.ToLower())|$($parts -join '')|$($target.Trim().ToLower())"
 }
-function Format-Rule([string]$r) { $f = $r -split '\|'; if ($f[1]) { "$($f[0]),$($f[1]) → $($f[2])" } else { "$($f[0]) → $($f[2])" } }
+function ConvertTo-CanonRule([string]$rule) {   # 配置写法 → 规范写法
+    if ($rule -match '^(AND|OR|NOT),(\(.*\)),([^,()]+)$') { return ConvertTo-CanonLogic $Matches[1] $Matches[2] $Matches[3] }
+    $f = @($rule -split ',' | ForEach-Object { $_.Trim() } | Where-Object { $_ -ne 'no-resolve' })
+    $t = ConvertTo-CanonType $f[0]
+    if ($t -eq 'match') { return "match||$($f[1].ToLower())" }
+    "$t|$($f[1].ToLower())|$($f[2].ToLower())"
+}
+function ConvertTo-CanonApiRule($r) {   # 控制接口 /rules 的一条 → 规范写法
+    $t = ConvertTo-CanonType ([string]$r.type)
+    if ($t -in 'and', 'or', 'not') { return ConvertTo-CanonLogic $t ([string]$r.payload) ([string]$r.proxy) }
+    $p = ([string]$r.payload -replace ',\s*no-resolve$', '').Trim().ToLower()
+    "$t|$p|$(([string]$r.proxy).Trim().ToLower())"
+}
+function Format-Rule([string]$r) { if ($Disp -and $Disp.ContainsKey($r)) { return $Disp[$r] }; $f = $r -split '\|'; if ($f[1]) { "$($f[0]),$($f[1]) → $($f[2])" } else { "$($f[0]) → $($f[2])" } }
 
 # 控制接口：优先 HTTP（external-controller），连不上再走命名管道（external-controller-pipe，新版 Clash Verge 默认只开这个）
-function Invoke-PipeRaw([string]$path, [int]$streamMs = 0, [string]$outFile = '') {
+# 原始 HTTP 响应（字节）→ 正文字符串。分块传输按字节长度逐块拆，块边界落在一行 JSON 中间也不会弄坏它
+function ConvertFrom-HttpBytes([byte[]]$b) {
+    $sp = -1
+    for ($i = 0; $i + 3 -lt $b.Length; $i++) { if ($b[$i] -eq 13 -and $b[$i + 1] -eq 10 -and $b[$i + 2] -eq 13 -and $b[$i + 3] -eq 10) { $sp = $i; break } }
+    if ($sp -lt 0) { throw '控制接口没有返回' }
+    $head = [Text.Encoding]::ASCII.GetString($b, 0, $sp); $pos = $sp + 4
+    if ($head -notmatch '(?im)^Transfer-Encoding:\s*chunked') { return [Text.Encoding]::UTF8.GetString($b, $pos, $b.Length - $pos) }
+    $ms = New-Object IO.MemoryStream
+    while ($pos -lt $b.Length) {
+        $e = $pos; while ($e + 1 -lt $b.Length -and -not ($b[$e] -eq 13 -and $b[$e + 1] -eq 10)) { $e++ }
+        if ($e + 1 -ge $b.Length) { break }
+        $sizeText = ([Text.Encoding]::ASCII.GetString($b, $pos, $e - $pos) -split ';')[0].Trim()
+        $size = 0; if (-not [int]::TryParse($sizeText, [Globalization.NumberStyles]::HexNumber, $null, [ref]$size)) { break }
+        if ($size -eq 0) { break }
+        $pos = $e + 2; $n = [Math]::Min($size, $b.Length - $pos)
+        $ms.Write($b, $pos, $n); $pos += $n + 2
+    }
+    [Text.Encoding]::UTF8.GetString($ms.ToArray())
+}
+# $outFile：边收边写原始字节（流式接口用，主进程可以随时停掉它）；$readyFile：连上内核、发出请求后建这个文件，告诉主进程可以开始发测试请求了
+function Invoke-PipeRaw([string]$path, [int]$streamMs = 0, [string]$outFile = '', [string]$readyFile = '') {
     $name = $script:Pipe -replace '^\\\\\.\\pipe\\', ''
     $c = New-Object IO.Pipes.NamedPipeClientStream('.', $name, [IO.Pipes.PipeDirection]::InOut)
+    $fs = $null
     try {
         $c.Connect(3000)
         $auth = if ($script:Secret) { "Authorization: Bearer $($script:Secret)`r`n" } else { '' }
         $req = [Text.Encoding]::ASCII.GetBytes("GET $path HTTP/1.1`r`nHost: localhost`r`n$auth" + "Connection: close`r`n`r`n")
         $c.Write($req, 0, $req.Length); $c.Flush()
+        if ($outFile) { $fs = New-Object IO.FileStream($outFile, [IO.FileMode]::Create, [IO.FileAccess]::Write, [IO.FileShare]::ReadWrite) }
+        if ($readyFile) { [IO.File]::WriteAllText($readyFile, 'ready') }
         $ms = New-Object IO.MemoryStream; $buf = New-Object byte[] 65536
         $deadline = (Get-Date).AddMilliseconds($(if ($streamMs) { $streamMs } else { 8000 }))
         while ((Get-Date) -lt $deadline) {
@@ -130,17 +162,11 @@ function Invoke-PipeRaw([string]$path, [int]$streamMs = 0, [string]$outFile = ''
             $left = [int](($deadline - (Get-Date)).TotalMilliseconds); if ($left -lt 1) { break }
             if (-not $t.Wait($left)) { break }
             if ($t.Result -le 0) { break }
-            $ms.Write($buf, 0, $t.Result)
+            if ($fs) { $fs.Write($buf, 0, $t.Result); $fs.Flush() } else { $ms.Write($buf, 0, $t.Result) }
         }
-        $raw = [Text.Encoding]::UTF8.GetString($ms.ToArray())
-    } finally { $c.Dispose() }
-    $sp = $raw.IndexOf("`r`n`r`n"); if ($sp -lt 0) { throw '控制接口没有返回' }
-    $head = $raw.Substring(0, $sp); $body = $raw.Substring($sp + 4)
-    if ($head -match '(?im)^Transfer-Encoding:\s*chunked') {   # 去掉分块长度行
-        $body = (($body -split "`r`n") | Where-Object { $_ -notmatch '^[0-9a-fA-F]+$' }) -join "`n"
-    }
-    if ($outFile) { [IO.File]::WriteAllText($outFile, $body, (New-Object Text.UTF8Encoding($false))) }
-    $body
+    } finally { if ($fs) { $fs.Dispose() }; $c.Dispose() }
+    if ($outFile) { return }
+    ConvertFrom-HttpBytes $ms.ToArray()
 }
 function Invoke-ClashApi([string]$path) {
     if ($script:UseHttp) {
@@ -167,13 +193,20 @@ $m = [regex]::Match($assetText, '/\*STANDARD-BEGIN\*/\s*var STANDARD\s*=\s*(\{.*
 if (-not $m.Success) { Add-Item 'bad' '全局扩展脚本里找不到 STANDARD 段'; Exit-Check 'error' 'skill 文件不完整' }
 $Std = $m.Groups[1].Value | ConvertFrom-Json
 $Group = $Std.group
-$want = @(@($Std.stunPorts | ForEach-Object { "DstPort|$_|REJECT" }) + @($Std.rules | ForEach-Object { ConvertTo-ApiRule $_ }))
+$wantRaw = @(@($Std.stunPorts | ForEach-Object { "DST-PORT,$_,REJECT" }) + @($Std.rules))
+$want = @($wantRaw | ForEach-Object { ConvertTo-CanonRule $_ })
+$Disp = @{}   # 规范写法 → 给人看的原始写法
+for ($i = 0; $i -lt $want.Count; $i++) { $Disp[$want[$i]] = $wantRaw[$i] }
 
 # ---------- 找 Clash Verge ----------
 $cands = @($ClashDir, (Join-Path $env:APPDATA 'io.github.clash-verge-rev.clash-verge-rev'), (Join-Path $env:APPDATA 'clash-verge'), (Join-Path $env:LOCALAPPDATA 'io.github.clash-verge-rev.clash-verge-rev'))
+# 目录里有运行配置 clash-verge.yaml 最好；Clash Verge 以后改了文件名时，退一步认 verge.yaml / profiles.yaml，并明确提醒
 $dir = $cands | Where-Object { $_ -and (Test-Path (Join-Path $_ 'clash-verge.yaml')) } | Select-Object -First 1
+if (-not $dir) { $dir = $cands | Where-Object { $_ -and ((Test-Path (Join-Path $_ 'verge.yaml')) -or (Test-Path (Join-Path $_ 'profiles.yaml'))) } | Select-Object -First 1 }
 if (-not $dir) { Add-Item 'bad' '找不到 Clash Verge Rev 的配置目录（没装，或者装了还没启动过一次）'; Exit-Check 'error' '找不到 Clash Verge Rev' }
-$rt = Read-Utf8 (Join-Path $dir 'clash-verge.yaml'); $rtLines = $rt -split "`r?`n"
+$rtPath = Join-Path $dir 'clash-verge.yaml'
+$rt = if (Test-Path $rtPath) { Read-Utf8 $rtPath } else { '' }; $rtLines = $rt -split "`r?`n"
+$script:RtMissing = -not $rt
 $ctl = if ($rt -match '(?m)^external-controller:\s*(\S+)') { ConvertFrom-Scalar $Matches[1] } else { '' }
 if ($ctl -match '^:(\d+)$') { $ctl = "127.0.0.1:$($Matches[1])" }
 $script:Base = 'http://' + ($ctl -replace '^0\.0\.0\.0', '127.0.0.1')
@@ -195,7 +228,7 @@ function Compare-Ver([string]$a, [string]$b) {   # a<b 返回 -1，相等 0，a>
     0
 }
 function Get-LatestTag([string]$repo) {   # GitHub 上最新正式版的版本号；先经 Clash 代理，不通再直连
-    if ($Offline) { return '' }
+    if ($Offline -or -not $HasCurl) { return '' }
     foreach ($via in @(@('-x', "http://127.0.0.1:$mixed"), @('--noproxy', '*'))) {
         $j = (& curl.exe @via -s --max-time 8 -H 'Accept: application/vnd.github+json' "https://api.github.com/repos/$repo/releases/latest" 2>$null) -join "`n"
         if ($j -match '"tag_name"\s*:\s*"([^"]+)"') { return $Matches[1] }
@@ -203,6 +236,21 @@ function Get-LatestTag([string]$repo) {   # GitHub 上最新正式版的版本�
     ''
 }
 $Req = $Std.requirements
+Write-Output '【本 skill】'
+# skill 的来源：仓库改过用户名，旧地址靠 GitHub 跳转，旧用户名一旦被别人注册，git pull 拉到的就是别人的内容
+$gitCfg = Join-Path $SkillDir '.git\config'
+if ($Req.skillRepo -and (Test-Path $gitCfg)) {
+    $gc = Read-Utf8 $gitCfg
+    $origin = if ($gc -match '(?ms)^\[remote "origin"\][^\[]*?^\s*url\s*=\s*(\S+)') { $Matches[1] } else { '' }
+    if ($origin -and $origin -notmatch ('[:/]' + [regex]::Escape($Req.skillRepo) + '(\.git)?/?$')) {
+        Add-Item 'warn' ("skill 的 git 远程地址是 {0}，不是 {1}（可能是改名前的旧地址）。更新前先改：git -C `"{2}`" remote set-url origin https://github.com/{1}.git" -f $origin, $Req.skillRepo, $SkillDir)
+    } elseif ($origin) { Add-Item 'ok' "skill 来源：github.com/$($Req.skillRepo)" }
+}
+# 同一个 skills 目录里有别的 Clash 检测 skill 时，两套标准会互相报不一致，Agent 也可能被另一个 skill 接走
+$siblings = @(Get-ChildItem -LiteralPath (Split-Path $SkillDir) -Directory -ErrorAction SilentlyContinue | Where-Object {
+    $_.FullName -ne $SkillDir -and (Test-Path (Join-Path $_.FullName 'SKILL.md')) -and ((Read-Utf8 (Join-Path $_.FullName 'SKILL.md')) -match 'Clash Verge') } | ForEach-Object { $_.Name })
+if ($siblings.Count) { Add-Item 'warn' ("同一个 skills 目录里还有别的 Clash skill：{0}。两套标准不一样，会互相报不一致，建议只留一个" -f ($siblings -join '、')) }
+if (-not $HasCurl) { Add-Item 'warn' '系统里没有 curl.exe（Windows 10 1803 之前的版本或部分精简版）：查不了最新版本，也做不了 -Verify 实测。请升级系统，或者装一个 curl 并放进 PATH' }
 Write-Output '【客户端软件】'
 if ((Split-Path $dir -Leaf) -eq 'clash-verge') { Add-Item 'bad' '装的是已停止维护的旧版 Clash Verge（不是 Clash Verge Rev）。请卸载后安装 Clash Verge Rev' }
 $vergeVer = ''
@@ -242,10 +290,12 @@ elseif ($kLatest -and (Compare-Ver $kver $kLatest) -lt 0) { Add-Item 'ok' "mihom
 else { Add-Item 'ok' "mihomo 内核 $kver（满足最低要求 v$($Req.mihomoMin)$(if ($kLatest) { '，已是最新' })）"; Write-Output "##VERSION|内核|ok|$kver|$kLatest|满足要求" }
 Write-Output '【分流配置】'
 # Clash Verge 自己的设置（verge.yaml，界面上的开关）
-if ($vg) {
-    if ($vg -match '(?m)^enable_dns_settings:\s*true') { Add-Item 'bad' 'Clash Verge 的「DNS 覆写」开着：它会用自己的 DNS 设置盖掉标准 DNS（国内 DoH、不走规则 → DNS 泄露）。到 设置 → DNS 覆写 关掉' -Leak }
-    else { Add-Item 'ok' '「DNS 覆写」关着（标准 DNS 生效）' }
-}
+# 读不到开关时不能当成「关着」：Clash Verge 改了字段名或文件位置，这一项就会悄悄显示通过
+if (-not $vg) { Add-Item 'warn' '读不到 verge.yaml（Clash Verge 的界面设置）：没法确认「DNS 覆写」是关的，请到 设置 里亲眼确认' }
+elseif ($vg -match '(?m)^enable_dns_settings:\s*true') { Add-Item 'bad' 'Clash Verge 的「DNS 覆写」开着：它会用自己的 DNS 设置盖掉标准 DNS（国内 DoH、不走规则 → DNS 泄露）。到 设置 → DNS 覆写 关掉' -Leak }
+elseif ($vg -match '(?m)^enable_dns_settings:\s*false') { Add-Item 'ok' '「DNS 覆写」关着（标准 DNS 生效）' }
+else { Add-Item 'warn' 'verge.yaml 里找不到「DNS 覆写」开关（enable_dns_settings，可能是新版改了名字）：请到 设置 里亲眼确认它是关的；下面的 dns 比对不一致时，多半就是它开着' }
+if ($script:RtMissing) { Add-Item 'warn' '配置目录里没有运行配置 clash-verge.yaml（Clash Verge 可能改了文件名）：dns、嗅探、规则集这几项没法逐项比对' }
 
 if ($cfg.mode -eq 'rule') { Add-Item 'ok' '规则模式' }
 else {
@@ -254,14 +304,14 @@ else {
     Add-Item 'bad' ("Clash 是「{0}」模式，规则全部被跳过。到 Clash Verge 首页切回「规则」" -f $cfg.mode) -Leak:$isLeak
 }
 if ($px.GLOBAL -and $px.GLOBAL.now -eq 'DIRECT') { Add-Item 'warn' 'GLOBAL 分组选的是 DIRECT（万一切到全局模式会全部直连）' }
-if (-not $cfg.tun.enable) { Add-Item 'bad' 'TUN（虚拟网卡模式）没开：不认系统代理的程序会绕过 Clash 直连' }
+if (-not $cfg.tun.enable) { Add-Item 'bad' 'TUN（虚拟网卡模式）没开：不认系统代理的程序会绕过 Clash 直连（没有管理员权限开不了 TUN 时，看 README「没有管理员权限怎么办」）' }
 elseif (-not $cfg.tun.'strict-route') { Add-Item 'bad' 'TUN 开了但严格路由没开（DNS 可能绕过 TUN 直接发给运营商）' }
 else { Add-Item 'ok' 'TUN 和严格路由都开着' }
 if ($cfg.sniffing) { Add-Item 'ok' '嗅探在工作' } else { Add-Item 'bad' '嗅探没开' }
 if ($cfg.ipv6) { Add-Item 'warn' 'Clash 开着 IPv6（标准是关的）' }
 
 # 规则逐条比（含最前面的 STUN 端口规则）
-$run = @($rules | ForEach-Object { "{0}|{1}|{2}" -f $_.type, $_.payload, $_.proxy })
+$run = @($rules | ForEach-Object { $cr = ConvertTo-CanonApiRule $_; if (-not $Disp.ContainsKey($cr)) { $Disp[$cr] = ("{0},{1},{2}" -f $_.type, $_.payload, $_.proxy) -replace ',,', ',' }; $cr })
 if (($want -join "`n") -eq ($run -join "`n")) { Add-Item 'ok' ("{0} 条规则和标准完全一致（顺序也一样，含 {1} 条 STUN 拒绝）" -f $want.Count, @($Std.stunPorts).Count) }
 else {
     $miss = @($want | Where-Object { $_ -notin $run }); $more = @($run | Where-Object { $_ -notin $want })
@@ -273,18 +323,25 @@ else {
     }
 }
 $lastRule = if ($run.Count) { $run[$run.Count - 1] } else { '' }
-if ($lastRule -like 'Match|*|DIRECT') { Add-Item 'bad' '兜底规则是 DIRECT：没认出来的流量全部用本机 IP 直连' -Leak }
-if ($lastRule -eq 'Match||REJECT' -and $run.Count -lt 10) { Add-Item 'bad' '规则只剩 MATCH,REJECT：全局扩展脚本运行出错了（它在出错时故意断网防泄露）' }
+if ($lastRule -like 'match|*|direct') { Add-Item 'bad' '兜底规则是 DIRECT：没认出来的流量全部用本机 IP 直连（常见原因：脚本改出来的配置内核加载失败，Clash Verge 沿用了订阅原来的规则）' -Leak }
+if ($lastRule -eq 'match||reject' -and $run.Count -lt 10) { Add-Item 'bad' '规则只剩 MATCH,REJECT：全局扩展脚本运行出错了（它在出错时故意断网防泄露）' }
 
 # 分组：只有一个「节点选择」，里面没有 DIRECT
 $gt = 'Selector', 'URLTest', 'Fallback', 'LoadBalance', 'Relay'
 $groups = @($px.PSObject.Properties | Where-Object { $_.Value.type -in $gt -and $_.Name -ne 'GLOBAL' })
 $g = $groups | Where-Object { $_.Name -eq $Group } | Select-Object -First 1
+# 「假节点」按类型认，不只认名字：订阅里 type: direct 的「🎯 直连」名字不叫 DIRECT，选中它一样是直连
+$badTypes = @($Std.excludeProxyTypes | ForEach-Object { ($_ -replace '-', '').ToLower() })
+function Get-ProxyType([string]$n) { if ($px.$n) { ([string]$px.$n.type -replace '-', '').ToLower() } else { '' } }
+$infoRe = '(?i)' + $Std.infoNodePattern
+$gNow = if ($g) { [string]$g.Value.now } else { '' }
+$fakeIn = @(if ($g) { @($g.Value.all) | Where-Object { $_ -ne 'REJECT' -and (Get-ProxyType $_) -in $badTypes } })
 if (-not $g) { Add-Item 'bad' "没有「$Group」分组" }
-elseif ($g.Value.now -eq 'DIRECT') { Add-Item 'bad' "「$Group」当前选的是 DIRECT" -Leak }
-elseif ('DIRECT' -in @($g.Value.all)) { Add-Item 'bad' "「$Group」里有 DIRECT 选项" }
-elseif ($g.Value.now -eq 'REJECT') { Add-Item 'bad' "「$Group」当前是 REJECT（没有可用节点：先导入订阅或节点）" }
-else { Add-Item 'ok' ("「{0}」出口：{1}（共 {2} 个节点，没有 DIRECT）" -f $Group, $g.Value.now, @($g.Value.all).Count) }
+elseif ($gNow -eq 'DIRECT' -or (Get-ProxyType $gNow) -eq 'direct') { Add-Item 'bad' "「$Group」当前选的是「$gNow」，它是直连（不是代理节点）" -Leak }
+elseif ($fakeIn.Count) { Add-Item 'bad' ("「{0}」里有直连 / DNS 类型的假节点：{1}（全局扩展脚本是旧版？）" -f $Group, ($fakeIn -join '、')) }
+elseif ($gNow -eq 'REJECT') { Add-Item 'bad' "「$Group」当前是 REJECT（没有可用节点：先导入订阅或节点）" }
+elseif ($gNow -match $infoRe) { Add-Item 'bad' "「$Group」当前选的是「$gNow」，这是订阅的信息条目，不是真节点。到「代理」页换一个" }
+else { Add-Item 'ok' ("「{0}」出口：{1}（共 {2} 个节点，没有直连）" -f $Group, $gNow, @($g.Value.all).Count) }
 $others = @($groups | Where-Object { $_.Name -ne $Group })
 if ($others.Count) { Add-Item 'bad' ("多出分组：{0}（全局扩展脚本没生效？）" -f (($others | ForEach-Object { $_.Name }) -join '、')) -Leak:([bool]@($others | Where-Object { $_.Value.now -eq 'DIRECT' }).Count) }
 $ptypes = 'Vless', 'Vmess', 'Shadowsocks', 'ShadowsocksR', 'Trojan', 'Hysteria', 'Hysteria2', 'Tuic', 'WireGuard', 'Socks5', 'Http', 'Snell', 'Ssh', 'AnyTLS', 'Mieru'
@@ -294,15 +351,18 @@ else { Add-Item 'ok' '所有节点都关了 UDP' }
 
 # DNS / 嗅探 / 规则集：运行配置和标准逐项比
 foreach ($s in 'dns', 'sniffer', 'rule-providers') {
+    if ($script:RtMissing) { break }
     $rb = Get-TopBlock $rtLines $s
     if (-not $rb) { Add-Item 'bad' "运行配置里没有 $s"; continue }
     $wl = New-Object Collections.Generic.List[string]; ConvertTo-FlatJson $Std.$s $s $wl
     $d = @(Compare-Flat $s $wl.ToArray() (ConvertTo-FlatYaml $rb))
     if ($d.Count) { Add-Item 'bad' (($d | Select-Object -First 4) -join '；') } else { Add-Item 'ok' "$s 设置和标准一致" }
 }
+$minDirect = if ($Req.minRuleCount.direct) { [int]$Req.minRuleCount.direct } else { 50000 }
+$minCidr = if ($Req.minRuleCount.cncidr) { [int]$Req.minRuleCount.cncidr } else { 5000 }
 try {
     $prov = (Invoke-ClashApi '/providers/rules').providers
-    foreach ($pp in @(@('direct', 50000), @('cncidr', 5000))) {
+    foreach ($pp in @(@('direct', $minDirect), @('cncidr', $minCidr))) {
         $p = $prov.($pp[0])
         if (-not $p) { Add-Item 'bad' "国内名单 $($pp[0]) 没加载"; continue }
         $age = ((Get-Date) - [datetime]$p.updatedAt).TotalHours
@@ -312,16 +372,34 @@ try {
     }
 } catch { Add-Item 'warn' '读不到国内名单的状态' }
 $geo = Join-Path $dir 'geosite.dat'
-if ((Test-Path $geo) -and ((Get-Date) - (Get-Item $geo).LastWriteTime).TotalDays -gt 45) { Add-Item 'warn' 'geosite.dat 超过 45 天没更新（设置里「更新 GeoData」）' }
+if (-not (Test-Path $geo)) { Add-Item 'warn' '配置目录里没有 geosite.dat：GEOSITE 规则和 DNS 分流可能没生效（节点通了以后到 设置 →「更新 GeoData」）' }
+elseif (((Get-Date) - (Get-Item $geo).LastWriteTime).TotalDays -gt 45) { Add-Item 'warn' 'geosite.dat 超过 45 天没更新（设置里「更新 GeoData」）' }
+
+# 系统的公网 IPv6：标准只关了 Clash 的 IPv6，系统网卡的 IPv6 还在。国内宽带普遍有公网 IPv6，走 IPv6 的流量可能不进 Clash
+$v6 = @(try { Get-NetIPAddress -AddressFamily IPv6 -AddressState Preferred -ErrorAction Stop | Where-Object { $_.IPAddress -match '^[23][0-9a-f]{3}:' -and $_.IPAddress -notmatch '^2001:0{0,4}:' -and $_.IPAddress -notmatch '^2002:' -and $_.InterfaceAlias -notmatch 'Meta|Mihomo|Clash|Verge|tun|wintun|Teredo|isatap|Loopback' } | ForEach-Object { $_.IPAddress } } catch { })
+$script:LocalV6 = $v6
+if ($v6.Count) { Add-Item 'warn' ("系统网卡有公网 IPv6 地址（{0}）：Clash 只接管 IPv4，走 IPv6 的流量和 WebRTC 可能绕过它。建议在网卡属性里取消勾选 IPv6，或在路由器里关掉；加 -Verify 会实测" -f $v6[0]) }
+
+# 内网 DNS 后缀（加入公司域、路由器下发的搜索域）：没写进标准时，内网域名会被发到海外 DNS，解析失败还会泄露内网域名
+$covered = 'lan', 'local', 'home.arpa', 'internal', 'localdomain'
+$suffixes = New-Object Collections.Generic.List[string]
+try { $cs = Get-CimInstance Win32_ComputerSystem -ErrorAction Stop; if ($cs.PartOfDomain -and $cs.Domain) { $suffixes.Add($cs.Domain) } } catch { }
+try { foreach ($s in @((Get-DnsClientGlobalSetting -ErrorAction Stop).SuffixSearchList)) { if ($s) { $suffixes.Add($s) } } } catch { }
+try { foreach ($s in @(Get-DnsClient -ErrorAction Stop | Where-Object { $_.InterfaceAlias -notmatch 'Meta|Mihomo|Clash|Verge|tun|wintun' } | ForEach-Object { $_.ConnectionSpecificSuffix })) { if ($s) { $suffixes.Add($s) } } } catch { }
+$uncovered = @($suffixes | ForEach-Object { $_.Trim('.').ToLower() } | Sort-Object -Unique | Where-Object {
+    $sfx = $_; -not ($covered | Where-Object { $sfx -eq $_ -or $sfx.EndsWith(".$_") }) -and -not ($rt -match ('(?m)' + [regex]::Escape($sfx))) })
+if ($uncovered.Count) { Add-Item 'warn' ("这台电脑有内网 DNS 后缀：{0}（公司域或路由器下发）。标准里没有它，这些内网域名会被发到海外 DNS、打不开。按 SKILL.md「公司内网」一节把它加进标准" -f ($uncovered -join '、')) }
 
 # 全局扩展脚本 和 当前配置自己的扩展
 $prof = Join-Path $dir 'profiles.yaml'
 if (Test-Path $prof) {
     $pt = Read-Utf8 $prof
-    $gm = [regex]::Match($pt, '(?ms)^- uid: Script\s*\n(.*?)(?=^- uid: |\z)')
+    $gm = [regex]::Match($pt, '(?ms)^- uid: Script\s*\r?\n(.*?)(?=^- uid: |\z)')
+    if (-not $gm.Success) { Add-Item 'warn' 'profiles.yaml 里找不到全局扩展脚本的记录（uid: Script，Clash Verge 可能改了格式）：下面按默认文件名 Script.js 找' }
     $gfile = if ($gm.Success -and $gm.Groups[1].Value -match '(?m)^\s+file:\s*(\S+)') { $Matches[1] } else { 'Script.js' }
     $gpath = Join-Path (Join-Path $dir 'profiles') $gfile
     $gtext = if (Test-Path $gpath) { Read-Utf8 $gpath } else { '' }
+    if (-not (Test-Path $gpath)) { Add-Item 'warn' "找不到全局扩展脚本文件 $gpath（还没在界面里保存过全局扩展脚本，或者 Clash Verge 改了存放位置）" }
     $norm = { param($x) ($x -replace "`r`n", "`n").Trim() }
     if ((& $norm $gtext) -eq (& $norm $assetText)) { Add-Item 'ok' "全局扩展脚本是本 skill 的 v$($Std.version)" }
     elseif ($gtext -match 'STANDARD-BEGIN') { Add-Item 'warn' '全局扩展脚本是本 skill 的，但和 skill 里的版本不完全一样（改过或旧版）' }
@@ -355,36 +433,91 @@ Write-Output "##CLASH|$finalState|$finalMsg"
 
 # ---------- 实测 ----------
 Write-Output ''
-Write-Output '【实测】真的发请求，看出口国家和每个请求命中的规则（百度、B 站 CDN 是直连，对方能看到本机 IP，属正常）'
+Write-Output '【实测】真的发请求，看出口国家和每个请求命中的规则（百度、B 站 CDN、NTP 对时是直连，对方能看到本机 IP，属正常）'
+if (-not $HasCurl) { Write-Output '##VERIFY|bad|系统里没有 curl.exe，做不了实测'; exit 1 }
 $vfails = 0
 $proxy = "http://127.0.0.1:$mixed"
-$trace = (& curl.exe -x $proxy -s --max-time 12 'https://claude.ai/cdn-cgi/trace' 2>$null) -join "`n"
-$loc = if ($trace -match '(?m)^loc=(\w+)') { $Matches[1] } else { '' }
-$eip = if ($trace -match '(?m)^ip=(\S+)') { $Matches[1] } else { '' }
-if (-not $loc) { $vfails++; Write-Output '##EGRESS|代理端口|bad|经代理访问 claude.ai 失败（节点不通？）' }
-elseif ($loc -eq 'CN') { $vfails++; Write-Output "##EGRESS|代理端口|bad|claude.ai 看到的出口在中国（$eip）" }
-else { Write-Output "##EGRESS|代理端口|ok|claude.ai 看到的出口：$loc $eip" }
-if ($cfg.tun.enable) {
-    $trace2 = (& curl.exe --noproxy '*' -s --max-time 12 'https://claude.ai/cdn-cgi/trace' 2>$null) -join "`n"
-    $loc2 = if ($trace2 -match '(?m)^loc=(\w+)') { $Matches[1] } else { '' }
-    $eip2 = if ($trace2 -match '(?m)^ip=(\S+)') { $Matches[1] } else { '' }
-    if (-not $loc2) { $vfails++; Write-Output '##EGRESS|TUN|bad|不经代理端口（走 TUN）访问 claude.ai 失败' }
-    elseif ($loc2 -eq 'CN') { $vfails++; Write-Output "##EGRESS|TUN|bad|走 TUN 时 claude.ai 看到的出口在中国（$eip2）" }
-    else { Write-Output "##EGRESS|TUN|ok|走 TUN 时 claude.ai 看到的出口：$loc2 $eip2" }
+$unsupported = @($Req.claudeUnsupported)
+$maxSkew = if ($Req.maxClockSkewSec) { [double]$Req.maxClockSkewSec } else { 120 }
+function Get-Trace([string[]]$curlArgs, [string]$url = 'https://claude.ai/cdn-cgi/trace') {
+    $t = (& curl.exe @curlArgs -s --max-time 12 $url 2>$null) -join "`n"
+    [pscustomobject]@{
+        Loc = if ($t -match '(?m)^loc=(\w+)') { $Matches[1] } else { '' }
+        Ip  = if ($t -match '(?m)^ip=(\S+)') { $Matches[1] } else { '' }
+        Ts  = if ($t -match '(?m)^ts=([\d.]+)') { [double]$Matches[1] } else { 0 }
+    }
+}
+function Write-Egress([string]$label, $r) {
+    if (-not $r.Loc) { $script:vfails++; "##EGRESS|$label|bad|访问 claude.ai 失败（节点不通？）" }
+    elseif ($r.Loc -eq 'CN') { $script:vfails++; "##EGRESS|$label|bad|claude.ai 看到的出口在中国（$($r.Ip)）" }
+    elseif ($r.Loc -in $unsupported) { $script:vfails++; "##EGRESS|$label|bad|claude.ai 看到的出口在 $($r.Loc)（$($r.Ip)），Claude 不在这个地区提供服务，换一个别的地区的节点" }
+    else { "##EGRESS|$label|ok|claude.ai 看到的出口：$($r.Loc) $($r.Ip)" }
+}
+$e1 = Get-Trace @('-x', $proxy); Write-Egress '代理端口' $e1
+$e2 = $null
+if ($cfg.tun.enable) { $e2 = Get-Trace @('--noproxy', '*'); Write-Egress 'TUN' $e2 }
+
+# IPv6：Clash 只接管 IPv4。能不经 Clash 用本机 IPv6 连出去，就是泄露
+$v6r = Get-Trace @('-6', '--noproxy', '*') 'https://[2606:4700:4700::1111]/cdn-cgi/trace'
+if (-not $v6r.Loc) { '##EGRESS|IPv6|ok|IPv6 连不出去（不会绕过 Clash）' }
+elseif ($v6r.Ip -in $script:LocalV6 -or $v6r.Loc -eq 'CN') {
+    $vfails++
+    "##EGRESS|IPv6|bad|IPv6 流量绕过了 Clash，对方看到的是本机 IPv6（$($v6r.Ip)，$($v6r.Loc)）。在网卡属性里取消勾选「Internet 协议版本 6」，或在路由器里关掉 IPv6"
+    "##CLASHLEAK|yes|IPv6 流量绕过 Clash，用本机 IPv6（$($v6r.Ip)）直连"
+} else { "##EGRESS|IPv6|ok|IPv6 经节点出去：$($v6r.Loc) $($v6r.Ip)" }
+
+# 系统时间：新电脑出厂时间偏差大时，所有 HTTPS（包括 DoH）都会证书报错。用 claude.ai 返回的服务器时间比对
+$ts = @($e1.Ts, $(if ($e2) { $e2.Ts } else { 0 })) | Where-Object { $_ -gt 0 } | Select-Object -First 1
+if ($ts) {
+    $skew = [Math]::Abs(([DateTimeOffset]::UtcNow.ToUnixTimeMilliseconds() / 1000.0) - $ts)
+    if ($skew -gt $maxSkew) { $vfails++; "##CLOCK|bad|系统时间和服务器差了 {0:N0} 秒：HTTPS 可能证书报错。到 设置 → 时间和语言 → 立即同步" -f $skew }
+    else { "##CLOCK|ok|系统时间准确（误差 {0:N1} 秒）" -f $skew }
+} else { '##CLOCK|warn|拿不到服务器时间，没法比对系统时间' }
+# NTP 对时走 UDP 123，标准里专门放了直连；这里真的对一次
+# w32tm 按系统代码页（中文系统是 GBK）输出，临时换掉输出编码，不然读回来是乱码
+$oe = [Console]::OutputEncoding
+try { [Console]::OutputEncoding = [Text.Encoding]::GetEncoding([Globalization.CultureInfo]::CurrentCulture.TextInfo.OEMCodePage) } catch { }
+$w = (& w32tm /stripchart /computer:time.windows.com /samples:1 /dataonly 2>&1) -join ' '
+try { [Console]::OutputEncoding = $oe } catch { }
+if ($w -match '\d{1,2}:\d{2}:\d{2},\s*[+-]\d') { '##CLOCK|ok|NTP 对时（UDP 123）能通' }
+else {
+    $code = if ($w -match '0x[0-9A-Fa-f]{8}') { $Matches[0] } else { '' }
+    $why = if ($code -eq '0x800705B4') { '超时，UDP 123 多半被拦了：确认全局扩展脚本是 v1.2 以上（有 NTP 直连规则）' } elseif ($code) { "错误 $code" } else { '没有返回' }
+    "##CLOCK|warn|向 time.windows.com 对时失败（$why）。系统时间不准时 HTTPS 会证书报错"
 }
 
-# 收 25 秒内核日志（日志级别必须是 info）
-$tmp = Join-Path $env:TEMP ("clash-setup-log-{0}.txt" -f $PID)
-Remove-Item $tmp -ErrorAction SilentlyContinue
-$job = $null; $lp = $null
+# 节点：只有一个手动选择的分组，节点挂了不会自动切换。测一遍组里所有节点，当前的不通时列出能用的
+$dl = $null
+try { $dl = Invoke-ClashApi ('/group/' + [Uri]::EscapeDataString($Group) + '/delay?url=' + [Uri]::EscapeDataString('https://www.gstatic.com/generate_204') + '&timeout=5000') } catch { }
+if (-not $dl) { '##NODE|warn|测不了节点延迟' }
+else {
+    $alive = @($dl.PSObject.Properties | Where-Object { [int]$_.Value -gt 0 } | Sort-Object { [int]$_.Value })
+    $cur = $alive | Where-Object { $_.Name -eq $gNow } | Select-Object -First 1
+    $alt = (@($alive | Where-Object { $_.Name -ne $gNow } | Select-Object -First 3 | ForEach-Object { "$($_.Name)（$($_.Value)ms）" }) -join '、')
+    if ($cur) { "##NODE|ok|当前节点 $gNow 延迟 $($cur.Value)ms；组里另有 $(@($alive).Count - 1) 个节点能用" }
+    else { $vfails++; "##NODE|bad|当前节点 $gNow 测不通。能用的：$(if ($alt) { $alt } else { '一个都没有（订阅过期或网络有问题）' })。到「代理」页换一个，别选香港节点（Claude 不服务香港）" }
+}
+
+# 收内核日志（日志级别必须是 info）。等日志连接真的建立好再发测试请求，测试发完再停，不用固定的等待时间
+function Read-SharedBytes([string]$p) {
+    $fs = New-Object IO.FileStream($p, [IO.FileMode]::Open, [IO.FileAccess]::Read, [IO.FileShare]::ReadWrite)
+    try { $ms = New-Object IO.MemoryStream; $fs.CopyTo($ms); $ms.ToArray() } finally { $fs.Dispose() }
+}
+$tmp = Join-Path $env:TEMP ("clash-setup-log-{0}.txt" -f $PID); $ready = "$tmp.ready"
+Remove-Item $tmp, $ready -ErrorAction SilentlyContinue
+$job = $null; $lp = $null; $rawPipe = $false
 if ($script:UseHttp) {
     $auth = if ($script:Secret) { "-H `"Authorization: Bearer $($script:Secret)`"" } else { '' }
-    $lp = Start-Process curl.exe -WindowStyle Hidden -PassThru -ArgumentList "-s -N --noproxy * $auth `"$($script:Base)/logs?level=info`" -o `"$tmp`" --max-time 25"
+    $lp = Start-Process curl.exe -WindowStyle Hidden -PassThru -ArgumentList "-s -N --noproxy * $auth `"$($script:Base)/logs?level=info`" -o `"$tmp`" --max-time 120"
+    Start-Sleep -Seconds 2
 } else {
+    $rawPipe = $true
     $fn = ${function:Invoke-PipeRaw}.ToString()
-    $job = Start-Job -ScriptBlock { param($fn, $pipe, $sec, $out) $script:Pipe = $pipe; $script:Secret = $sec; Set-Item function:Invoke-PipeRaw ([scriptblock]::Create($fn)); [void](Invoke-PipeRaw '/logs?level=info' 23000 $out) } -ArgumentList $fn, $script:Pipe, $script:Secret, $tmp
+    $job = Start-Job -ScriptBlock { param($fn, $pipe, $sec, $out, $rdy) $script:Pipe = $pipe; $script:Secret = $sec; Set-Item function:Invoke-PipeRaw ([scriptblock]::Create($fn)); Invoke-PipeRaw '/logs?level=info' 120000 $out $rdy } -ArgumentList $fn, $script:Pipe, $script:Secret, $tmp, $ready
+    $until = (Get-Date).AddSeconds(40)   # 新电脑第一次起 PowerShell 后台进程、杀毒软件扫描，可能要十几秒
+    while (-not (Test-Path $ready) -and (Get-Date) -lt $until -and $job.State -eq 'Running') { Start-Sleep -Milliseconds 200 }
+    Start-Sleep -Milliseconds 800
 }
-Start-Sleep -Seconds 3
 $tests = @(
     @{ Name = 'claude.ai';         Url = 'https://claude.ai/';                        Host = 'claude.ai';                        Rule = 'DomainSuffix(claude.ai)';     Out = $Group }
     @{ Name = 'api.anthropic.com'; Url = 'https://api.anthropic.com/';                Host = 'api.anthropic.com';                Rule = 'DomainSuffix(anthropic.com)'; Out = $Group }
@@ -399,13 +532,16 @@ if ($cfg.tun.enable) {
     & curl.exe --noproxy '*' -k -s -o NUL --max-time 8 --resolve 'www.googletagmanager.com:443:223.5.5.5' 'https://www.googletagmanager.com/' 2>$null | Out-Null
     & curl.exe --noproxy '*' -k -s -o NUL --max-time 8 'https://223.5.5.5/' 2>$null | Out-Null
 }
-if ($lp) { if (-not $lp.WaitForExit(30000)) { try { $lp.Kill() } catch {} } }
-if ($job) { [void](Wait-Job $job -Timeout 35); Remove-Job $job -Force -ErrorAction SilentlyContinue }
+Start-Sleep -Seconds 2   # 让最后几条日志写进文件
+if ($lp) { if (-not $lp.HasExited) { try { $lp.Kill() } catch {} }; [void]$lp.WaitForExit(5000) }
+if ($job) { Stop-Job $job -ErrorAction SilentlyContinue; Remove-Job $job -Force -ErrorAction SilentlyContinue }
 $logs = @()
 if (Test-Path $tmp) {
-    foreach ($l in [IO.File]::ReadAllLines($tmp, [Text.Encoding]::UTF8)) { try { $logs += ($l | ConvertFrom-Json).payload } catch {} }
-    Remove-Item $tmp -ErrorAction SilentlyContinue
+    $text = ''
+    try { $bytes = Read-SharedBytes $tmp; $text = if ($rawPipe) { ConvertFrom-HttpBytes $bytes } else { [Text.Encoding]::UTF8.GetString($bytes) } } catch { }
+    foreach ($l in ($text -split "`r?`n")) { if ($l.Trim()) { try { $logs += ($l | ConvertFrom-Json).payload } catch {} } }
 }
+Remove-Item $tmp, $ready -ErrorAction SilentlyContinue
 if (-not $logs.Count) { Write-Output '##ROUTE|日志|bad|没收到内核日志（Clash Verge 设置里把日志级别改成 info）'; Write-Output '##VERIFY|bad|收不到日志，没法看路由'; exit 1 }
 function Test-Route([string]$name, [string]$hostPat, [string]$rule, [string]$out) {
     $hit = @($script:logs | Where-Object { $_ -match ('--> ' + [regex]::Escape($hostPat) + ':\d+ match ') })

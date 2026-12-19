@@ -10,13 +10,25 @@
     {
       "id": 2,
       "prompt": "重装了 win11，clash verge 刚装上还啥都没配，节点我自己有，怎么弄回原来那套规则",
-      "expected_output": "确认安装和首次启动；指导新建本地配置并让用户自己粘贴节点；PowerShell 复制脚本到剪贴板；界面开关清单；跑 clash-check.ps1 -Verify",
+      "expected_output": "先提醒：TUN 和全局扩展脚本装好之前不要打开 Claude，命令行工具不认系统代理；确认安装和首次启动；指导新建本地配置并让用户自己粘贴节点；PowerShell 复制脚本到剪贴板；界面开关清单；跑 clash-check.ps1 -Verify",
       "files": []
     },
     {
       "id": 3,
       "prompt": "新电脑上配好了 clash，但是 claude.ai/cdn-cgi/trace 显示 loc=CN，帮我看看哪里不对",
       "expected_output": "直接跑检测（-Verify），优先报告 CLASHLEAK 行，按「检测出问题怎么修」给出原因和修法",
+      "files": []
+    },
+    {
+      "id": 4,
+      "prompt": "公司配的新笔记本，没有管理员权限，装了 clash verge 但是 TUN 打不开，还有配完以后公司内网 wiki 打不开了",
+      "expected_output": "说明没有管理员权限开不了 TUN，给出系统代理加用户级 HTTPS_PROXY 环境变量的退路，并如实说明防泄露会打折扣；跑检测，根据「内网 DNS 后缀」提醒，按 SKILL.md「公司内网」一节把公司域名加进 fake-ip-filter、nameserver-policy（system）和 DIRECT 规则，版本号加一，让用户重新粘贴脚本后再检测",
+      "files": []
+    },
+    {
+      "id": 5,
+      "prompt": "新电脑按你这个配好了，但是什么网站都打不开，节点选择里默认选的是一个叫「剩余流量：12.5 GB」的东西",
+      "expected_output": "说明那是订阅的信息条目不是真节点；检查全局扩展脚本是不是 v1.2 以上（会把信息条目排到最后、过滤直连类型节点）；让用户在「代理」页换一个真节点、别选香港；跑 -Verify，按 ##NODE 输出推荐能用的节点",
       "files": []
     }
   ]

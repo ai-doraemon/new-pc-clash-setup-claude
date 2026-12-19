@@ -14,7 +14,9 @@ claude.ai、claude.com、anthropic.com、claudeusercontent.com、claudemcpclient
 
 ## 2. 局域网和保留地址 → 直连
 
-127/8、10/8、172.16/12、192.168/16、100.64/10（运营商级 NAT 和 Tailscale 这类）、169.254/16、224/4，以及 .local、.lan。
+127/8、10/8、172.16/12、192.168/16、100.64/10（运营商级 NAT 和 Tailscale 这类）、169.254/16、224/4，以及 .local、.lan、.home.arpa、.internal、.localdomain。
+
+这几个内网后缀同时写进了 `fake-ip-filter`（返回真实 IP），并在 `nameserver-policy` 的最前面指定用 `system`（系统 DNS，也就是路由器或公司 DNS）解析。否则它们会被当成海外域名，发到 1.1.1.1 解析失败，路由器后台、NAS 打不开。公司自己的内网域名各不相同，按 SKILL.md「公司内网」一节自己加。
 
 ## 3. B 站和微信 → 直连
 
@@ -22,7 +24,9 @@ B 站海外视频 CDN 用 `AND,((DOMAIN-KEYWORD,mirrorakam),(DOMAIN-SUFFIX,akama
 
 ## 4. UDP 白名单，其余 UDP 拒绝
 
-`AND,((NETWORK,UDP),(GEOSITE,cn)),DIRECT`、`AND,((NETWORK,UDP),(RULE-SET,cncidr)),DIRECT`，然后 `NETWORK,UDP,REJECT`。
+`AND,((NETWORK,UDP),(GEOSITE,cn)),DIRECT`、`AND,((NETWORK,UDP),(RULE-SET,cncidr)),DIRECT`、`AND,((NETWORK,UDP),(DST-PORT,123)),DIRECT`，然后 `NETWORK,UDP,REJECT`。
+
+第三条是 NTP 对时。time.windows.com、pool.ntp.org 这些时间服务器大多不在国内名单里，没有这一条时会被下面的 `NETWORK,UDP,REJECT` 拒掉（实测 Windows 报 `0x800705B4` 超时）。新电脑出厂时钟偏差大时，所有 HTTPS（包括 DoH）都会证书校验失败，表现为整体断网，很难排查。对时请求直连只会让时间服务器看到本机 IP，不涉及访问内容。
 
 所有节点都设成 `udp: false`。节点不传 UDP 时，mihomo 会跳过指向它的规则继续往下找，最后可能落到 DIRECT（悄悄直连）。所以「节点关 UDP」必须和「其余 UDP 全部拒绝」配套，而且拒绝规则要排在海外规则前面。
 
@@ -44,6 +48,8 @@ Loyalsoldier 的 direct 名单里混着大约 700 条海外域名（googletagman
 
 - **DNS**：fake-ip；`respect-rules: true`，DNS 查询本身也走规则，所以 1.1.1.1 / 8.8.8.8 的加密 DNS 会经海外出口；`nameserver-policy` 里 `geosite:geolocation-!cn` 排在 `geosite:cn,private` 前面，两份名单里都有的域名按海外处理；节点自己的域名和直连域名用国内 DNS（223.5.5.5、119.29.29.29），节点挂了也不影响国内上网。
 - **嗅探**：开着，`parse-pure-ip: true`，`override-destination: false`。程序自己查 DNS、拿 IP 直接连时，从 TLS、QUIC、HTTP 里认出域名再分流。认出的域名只用来判断走哪条规则，不改连接目标。
-- **分组**：只有一个「节点选择」（select 类型），里面只有节点、没有 DIRECT。不另建「Claude 出口」之类的额外分组：分组越多，越容易出现某个分组误选 DIRECT 的情况。
+- **分组**：只有一个「节点选择」（select 类型），里面只有节点、没有 DIRECT。不另建「Claude 出口」之类的额外分组：分组越多，越容易出现某个分组误选 DIRECT 的情况。也不用自动测速（url-test）：从国内测，最快的往往是香港节点，而 Claude 不服务香港。代价是节点挂了不会自动切换，检测脚本的 `-Verify` 会列出还能用的节点。
+- **节点过滤**：订阅里 `type: direct` / `dns` 的条目不放进分组（名字叫「🎯 直连」之类，选中就是直连）；「剩余流量」「到期时间」这类信息条目排到最后（select 默认选第一个）；`dialer-proxy` 指向订阅分组的节点去掉（分组被删后，这类节点会让内核加载失败，Clash Verge 会沿用旧配置，可能带直连兜底）。
+- **IPv6**：Clash 的 IPv6 是关的，但系统网卡的 IPv6 不归 Clash 管。家里宽带有公网 IPv6 时，建议关掉网卡的 IPv6，检测脚本会检查并实测。
 - **Clash Verge 的「DNS 覆写」必须关**：开着会用 Clash Verge 自己的 DNS 设置盖掉上面这套。
 - **TUN + 严格路由**：让不认系统代理的程序也进 Clash，同时挡住绕过 TUN 直接发给运营商的 DNS。
